@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Muse2API — CLIProxyAPI Plugin</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #64748b;
+        --accent: #0284c7;
+        --ok: #16a34a;
+        --warn: #d97706;
+        --err: #dc2626;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    h1 { font-size: 18px; margin: 0; font-weight: 600; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; padding: 2px 8px; border-radius: 999px;
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+    button, .btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button.primary, .btn.primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+      font-weight: 500;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input, textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 13px;
+    }
+    textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 90px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .stat-label { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
+    .stat-value { font-size: 18px; font-weight: 600; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .msg { padding: 8px 12px; border-radius: 7px; font-size: 13px; border: 1px solid var(--border); }
+    .msg.err { border-color: var(--err); color: var(--err); }
+    .msg.ok { border-color: var(--ok); color: var(--ok); }
+    .hidden { display: none !important; }
+    iframe { width: 100%; height: 78vh; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card row">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <h1>Muse2API</h1>
+      <span class="badge">v{{.Version}}</span>
+      <span class="badge" id="statusBadge"><span class="dot" id="statusDot"></span><span id="statusText">Checking...</span></span>
+      <span class="badge hidden" id="prefixBadge"></span>
+    </div>
+    <div class="actions">
+      <button type="button" id="toggleViewBtn" class="hidden">Show Full Admin Iframe</button>
+      <a class="btn primary hidden" id="openAdminLink" href="#" target="_blank" rel="noopener noreferrer">Open Full Muse2API Admin ↗</a>
+    </div>
+  </div>
+
+  <div class="card" id="authCard">
+    <div class="row">
+      <div>
+        <strong>CLIProxyAPI Management Key</strong>
+        <div class="muted">Used in-browser to query authenticated plugin management routes. Never stored on the server.</div>
+      </div>
+      <div class="actions" style="min-width: 280px; flex: 1; max-width: 440px;">
+        <input type="password" id="mgmtKeyInput" placeholder="Enter CPA management key" autocomplete="off" />
+        <button type="button" class="primary" id="saveKeyBtn">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="alertBox" class="msg hidden"></div>
+
+  <div id="quickPanel" class="wrap" style="padding:0;">
+    <div class="card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Sidecar Status</strong>
+        <div class="actions">
+          <button type="button" id="refreshBtn">Refresh</button>
+          <button type="button" id="quotaBtn">Check Quotas</button>
+          <button type="button" id="keepaliveBtn">Run Keepalive</button>
+          <button type="button" id="toggleImportBtn">+ Quick Cookie Import</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="stat-label">Accounts (Active / Total)</div><div class="stat-value" id="statAccounts">—</div></div>
+        <div class="stat"><div class="stat-label">Warm Noise Conns</div><div class="stat-value" id="statNoise">—</div></div>
+        <div class="stat"><div class="stat-label">Transport / Browser</div><div class="stat-value" id="statBrowser">—</div></div>
+        <div class="stat"><div class="stat-label">Queue / Concurrency</div><div class="stat-value" id="statQueue">—</div></div>
+      </div>
+      <p class="muted" id="adminUrlTip" style="margin:10px 0 0;">
+        Tip: Set <code>plugins.configs.muse2api.admin_url</code> (e.g. <code>https://muse-admin.example.com/admin</code>) to embed or launch the full Muse2API Admin UI (Guided Login, WireGuard proxies, Media, Studio).
+      </p>
+    </div>
+
+    <div class="card hidden" id="importCard">
+      <strong style="display:block;margin-bottom:8px;">Quick Account Cookie Import</strong>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <input type="text" id="importLabel" placeholder="Optional label (e.g. acct-1)" />
+        <textarea id="importCookie" placeholder="Paste Cookie-Editor JSON array ([{name, value, ...}]), raw Cookie header string, or JSON object..."></textarea>
+        <div class="actions">
+          <button type="button" class="primary" id="submitImportBtn">Import Account</button>
+          <button type="button" id="cancelImportBtn">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:8px;">
+        <strong>Models</strong>
+        <span class="muted">Channel: <code>muse2api</code> — configure aliases &amp; exclusions in Auth Files → OAuth Model Alias</span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Model ID</th>
+              <th>Display Name</th>
+              <th>Type / Modalities</th>
+              <th>Endpoints</th>
+            </tr>
+          </thead>
+          <tbody id="modelsBody">
+            <tr><td colspan="4" class="muted">Connect with management key to load models.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:8px;">
+        <strong>Account Pool</strong>
+        <span class="muted" id="accountsCount"></span>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>ID / Label</th>
+              <th>Status</th>
+              <th>Video Quota</th>
+              <th>Last Used</th>
+            </tr>
+          </thead>
+          <tbody id="accountsBody">
+            <tr><td colspan="4" class="muted">Connect with management key to load accounts.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="iframePanel" class="hidden">
+    <iframe id="adminIframe" title="Muse2API Admin" referrerpolicy="no-referrer"></iframe>
+  </div>
+</div>
+
+<script>
+(function () {
+  const ENDPOINTS = {
+    status: "{{.StatusEndpoint}}",
+    models: "{{.ModelsEndpoint}}",
+    accounts: "{{.AccountsEndpoint}}",
+    import: "{{.ImportEndpoint}}",
+    quota: "{{.QuotaEndpoint}}",
+    keepalive: "{{.KeepaliveEndpoint}}"
+  };
+
+  function detectStoredKey() {
+    const keys = ["cpa_management_key", "managementKey", "management_key", "mgmt_key"];
+    for (const store of [sessionStorage, localStorage]) {
+      for (const k of keys) {
+        const v = (store.getItem(k) || "").trim();
+        if (v) return v;
+      }
+    }
+    return "";
+  }
+
+  let mgmtKey = detectStoredKey();
+  const mgmtInput = document.getElementById("mgmtKeyInput");
+  const authCard = document.getElementById("authCard");
+  const alertBox = document.getElementById("alertBox");
+
+  if (mgmtKey) {
+    mgmtInput.value = mgmtKey;
+    authCard.classList.add("hidden");
+  }
+
+  function showAlert(msg, kind) {
+    if (!msg) {
+      alertBox.className = "msg hidden";
+      alertBox.textContent = "";
+      return;
+    }
+    alertBox.className = "msg " + (kind || "ok");
+    alertBox.textContent = msg;
+  }
+
+  async function api(url, opts) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, (opts && opts.headers) || {});
+    if (mgmtKey) headers["Authorization"] = "Bearer " + mgmtKey;
+    const res = await fetch(url, Object.assign({}, opts || {}, { headers }));
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    if (res.status === 401) {
+      authCard.classList.remove("hidden");
+      throw new Error("Management key rejected (HTTP 401)");
+    }
+    if (!res.ok) {
+      const detail = (data && (data.error || data.detail || data.message)) || ("HTTP " + res.status);
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    return data;
+  }
+
+  function setStatusBadge(ok, label) {
+    const dot = document.getElementById("statusDot");
+    const txt = document.getElementById("statusText");
+    dot.className = "dot " + (ok ? "ok" : "err");
+    txt.textContent = label;
+  }
+
+  let configuredAdminURL = "";
+
+  function sanitizeHTTPURL(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function applyAuthenticatedMetadata(d) {
+    const prefixBadge = document.getElementById("prefixBadge");
+    if (prefixBadge) {
+      const prefix = typeof d.model_prefix === "string" ? d.model_prefix.trim() : "";
+      prefixBadge.textContent = prefix ? ("Prefix: " + prefix + "/") : "Unprefixed models";
+      prefixBadge.classList.remove("hidden");
+    }
+
+    const safeAdminURL = sanitizeHTTPURL(d.admin_url);
+    configuredAdminURL = safeAdminURL;
+    const toggleBtn = document.getElementById("toggleViewBtn");
+    const openLink = document.getElementById("openAdminLink");
+    const tip = document.getElementById("adminUrlTip");
+    const iframe = document.getElementById("adminIframe");
+
+    if (safeAdminURL) {
+      if (toggleBtn) toggleBtn.classList.remove("hidden");
+      if (openLink) {
+        openLink.href = safeAdminURL;
+        openLink.classList.remove("hidden");
+      }
+      if (tip) tip.classList.add("hidden");
+    } else {
+      if (toggleBtn) {
+        toggleBtn.classList.add("hidden");
+        toggleBtn.textContent = "Show Full Admin Iframe";
+      }
+      if (openLink) {
+        openLink.setAttribute("href", "#");
+        openLink.classList.add("hidden");
+      }
+      if (iframePanel) iframePanel.classList.add("hidden");
+      if (quickPanel) quickPanel.classList.remove("hidden");
+      if (iframe) iframe.removeAttribute("src");
+      if (tip) tip.classList.remove("hidden");
+    }
+  }
+
+  async function loadStatus() {
+    try {
+      const d = await api(ENDPOINTS.status);
+      if (d) {
+        applyAuthenticatedMetadata(d);
+      }
+      if (d && d.ok) {
+        setStatusBadge(true, "Sidecar Online");
+        const st = d.status || {};
+        const h = d.health || {};
+        const stats = st.stats || {};
+        const enabled = stats.enabled ?? st.active_accounts ?? st.usable_accounts ?? 0;
+        const total = stats.total ?? (Array.isArray(st.accounts) ? st.accounts.length : (st.total_accounts ?? 0));
+        document.getElementById("statAccounts").textContent = stats.healthy != null
+          ? (enabled + " / " + total + " (" + stats.healthy + " healthy)")
+          : (enabled + " / " + total);
+        document.getElementById("statNoise").textContent = String(st.warm_noise_conns ?? h.warm_noise_conns ?? 0);
+        document.getElementById("statBrowser").textContent = st.browser_running
+          ? "Browser Active"
+          : (st.rust_worker ? ("Rust Noise (" + (st.transport || "auto") + ")") : "Noise Direct");
+        document.getElementById("statQueue").textContent = (st.rust_active_tasks ?? st.active_tasks ?? 0) + " / " + (st.max_concurrency ?? "—");
+      } else {
+        setStatusBadge(false, "Sidecar Offline");
+        showAlert((d && d.error) || "muse2api sidecar unreachable", "err");
+      }
+    } catch (e) {
+      setStatusBadge(false, "Disconnected");
+      showAlert(e.message, "err");
+    }
+  }
+
+  async function loadAccounts() {
+    const tbody = document.getElementById("accountsBody");
+    try {
+      const d = await api(ENDPOINTS.accounts);
+      const list = Array.isArray(d) ? d : (d && Array.isArray(d.accounts) ? d.accounts : []);
+      document.getElementById("accountsCount").textContent = list.length + " account(s)";
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">No accounts in muse2api pool yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = "";
+      for (const a of list.slice(0, 100)) {
+        const tr = document.createElement("tr");
+        const idCell = document.createElement("td");
+        idCell.textContent = (a.label || a.name || a.id || "—");
+        const stCell = document.createElement("td");
+        stCell.textContent = (a.enabled === false || a.disabled) ? "Disabled" : (a.status || (a.last_error ? "Error" : "Ready"));
+        const qCell = document.createElement("td");
+        qCell.textContent = a.video_quota_remaining != null ? String(a.video_quota_remaining) : (a.quota_note || "—");
+        const luCell = document.createElement("td");
+        const lu = a.last_used ?? a.last_used_at;
+        luCell.textContent = typeof lu === "number" && lu > 0 ? new Date(lu * 1000).toLocaleString() : (lu ? String(lu) : "—");
+        tr.append(idCell, stCell, qCell, luCell);
+        tbody.appendChild(tr);
+      }
+    } catch (e) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">Could not load accounts.</td></tr>';
+    }
+  }
+
+  async function loadModels() {
+    const tbody = document.getElementById("modelsBody");
+    try {
+      const d = await api(ENDPOINTS.models);
+      const list = d && Array.isArray(d.models) ? d.models : [];
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">No models registered.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = "";
+      for (const m of list) {
+        const tr = document.createElement("tr");
+        const idCell = document.createElement("td");
+        const code = document.createElement("code");
+        code.textContent = m.ID || m.id || "—";
+        idCell.appendChild(code);
+        const nameCell = document.createElement("td");
+        nameCell.textContent = m.DisplayName || m.display_name || m.Name || "—";
+        const typeCell = document.createElement("td");
+        const inMods = Array.isArray(m.SupportedInputModalities) ? m.SupportedInputModalities.join(",") : "";
+        const outMods = Array.isArray(m.SupportedOutputModalities) ? m.SupportedOutputModalities.join(",") : "";
+        typeCell.textContent = (m.Type || "—") + (inMods || outMods ? " (" + inMods + " -> " + outMods + ")" : "");
+        const epCell = document.createElement("td");
+        epCell.textContent = Array.isArray(m.SupportedGenerationMethods) ? m.SupportedGenerationMethods.join(", ") : "—";
+        tr.append(idCell, nameCell, typeCell, epCell);
+        tbody.appendChild(tr);
+      }
+    } catch (e) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">Could not load models.</td></tr>';
+    }
+  }
+
+  async function refreshAll() {
+    showAlert("");
+    if (!mgmtKey) return;
+    await Promise.all([loadStatus(), loadModels(), loadAccounts()]);
+  }
+
+  document.getElementById("saveKeyBtn").addEventListener("click", () => {
+    mgmtKey = mgmtInput.value.trim();
+    if (!mgmtKey) return;
+    sessionStorage.setItem("cpa_management_key", mgmtKey);
+    authCard.classList.add("hidden");
+    refreshAll();
+  });
+
+  document.getElementById("refreshBtn").addEventListener("click", refreshAll);
+
+  document.getElementById("quotaBtn").addEventListener("click", async () => {
+    try {
+      showAlert("Checking account quotas...", "ok");
+      await api(ENDPOINTS.quota, { method: "POST", body: "{}" });
+      showAlert("Quota check triggered.", "ok");
+      await refreshAll();
+    } catch (e) { showAlert(e.message, "err"); }
+  });
+
+  document.getElementById("keepaliveBtn").addEventListener("click", async () => {
+    try {
+      showAlert("Running keepalive...", "ok");
+      await api(ENDPOINTS.keepalive, { method: "POST", body: "{}" });
+      showAlert("Keepalive completed.", "ok");
+      await refreshAll();
+    } catch (e) { showAlert(e.message, "err"); }
+  });
+
+  const importCard = document.getElementById("importCard");
+  document.getElementById("toggleImportBtn").addEventListener("click", () => {
+    importCard.classList.toggle("hidden");
+  });
+  document.getElementById("cancelImportBtn").addEventListener("click", () => {
+    importCard.classList.add("hidden");
+  });
+  function cookieArrayToPayload(arr) {
+    const cookies = {};
+    const expires = {};
+    for (const item of arr) {
+      if (!item || typeof item !== "object") continue;
+      const name = typeof item.name === "string" ? item.name.trim() : "";
+      if (!name || item.value == null) continue;
+      cookies[name] = String(item.value);
+      const exp = Number(item.expirationDate ?? item.expires);
+      if (Number.isFinite(exp) && exp > 0) expires[name] = Math.floor(exp);
+    }
+    const out = { cookies };
+    if (Object.keys(expires).length > 0) out.expires = expires;
+    return out;
+  }
+
+  document.getElementById("submitImportBtn").addEventListener("click", async () => {
+    const rawCookie = document.getElementById("importCookie").value.trim();
+    const label = document.getElementById("importLabel").value.trim();
+    if (!rawCookie) { showAlert("Paste a cookie string or JSON first.", "err"); return; }
+    let payload = { cookie_header: rawCookie };
+    if (rawCookie.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(rawCookie);
+        if (Array.isArray(parsed)) payload = cookieArrayToPayload(parsed);
+      } catch (e) {
+        showAlert("Invalid JSON array: " + e.message, "err");
+        return;
+      }
+    } else if (rawCookie.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(rawCookie);
+        if (parsed && typeof parsed === "object") {
+          if (Array.isArray(parsed.cookies)) {
+            const conv = cookieArrayToPayload(parsed.cookies);
+            payload = Object.assign({}, parsed, { cookies: conv.cookies });
+            if (conv.expires && !payload.expires) payload.expires = conv.expires;
+          } else if (parsed.cookies || parsed.cookie_header || parsed.batch) {
+            payload = parsed;
+          } else {
+            payload = { cookies: parsed };
+          }
+        }
+      } catch (e) {
+        showAlert("Invalid JSON object: " + e.message, "err");
+        return;
+      }
+    }
+    if (label && !payload.label) payload.label = label;
+    try {
+      await api(ENDPOINTS.import, { method: "POST", body: JSON.stringify(payload) });
+      document.getElementById("importCookie").value = "";
+      document.getElementById("importLabel").value = "";
+      importCard.classList.add("hidden");
+      showAlert("Account imported.", "ok");
+      await refreshAll();
+    } catch (e) { showAlert(e.message, "err"); }
+  });
+
+  const toggleViewBtn = document.getElementById("toggleViewBtn");
+  const quickPanel = document.getElementById("quickPanel");
+  const iframePanel = document.getElementById("iframePanel");
+  const adminIframe = document.getElementById("adminIframe");
+  if (toggleViewBtn && iframePanel) {
+    toggleViewBtn.addEventListener("click", () => {
+      const showIframe = iframePanel.classList.contains("hidden");
+      if (showIframe && adminIframe && configuredAdminURL && !adminIframe.getAttribute("src")) {
+        adminIframe.src = configuredAdminURL;
+      }
+      iframePanel.classList.toggle("hidden", !showIframe);
+      quickPanel.classList.toggle("hidden", showIframe);
+      toggleViewBtn.textContent = showIframe ? "Show Quick CPA Panel" : "Show Full Admin Iframe";
+    });
+  }
+
+  if (mgmtKey) refreshAll();
+})();
+</script>
+</body>
+</html>

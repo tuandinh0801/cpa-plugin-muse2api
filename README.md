@@ -1,0 +1,101 @@
+# Muse2API Plugin for CLIProxyAPI
+
+A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar into CLIProxyAPI.
+
+## Features
+
+- **Muse Spark (`muse/muse-spark`)** across OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages (`/v1/messages`):
+  - Streaming reasoning & commentary support
+  - Thread prefix cache & session forwarding (`X-Session-Id` / `Session-Id` / `X-Conversation-Id` / `X-Thread-Id`)
+  - Multimodal attachments (text, image, audio, video, file)
+  - Tool calling / function calling adaptation via `X-Muse2api-Tool-Protocol` (`tool_protocol: true` by default)
+  - Structured JSON output (`response_format`)
+- **Muse Image (`muse/muse-image`, `muse/muse-image-2.0`)** across `/v1/images/generations` and `/v1/images/edits` (multi-reference editing, optional `public_media_url` or automatic `b64_json` output).
+- **Management & MCP Proxy**:
+  - Account pool inspection, Cookie-Editor / cookie header import, quota refresh, and keepalive
+  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`)
+  - Built-in static management UI at `/v0/resource/plugins/muse2api/open`
+
+## Prerequisites
+
+1. A running [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar reachable from CLIProxyAPI (default `http://muse2api:18610`).
+2. An auth file in your CLIProxyAPI `auth-dir` (e.g. `muse2api-sidecar.json`):
+
+```json
+{
+  "type": "muse2api",
+  "label": "Muse2API Sidecar"
+}
+```
+
+## Installation
+
+### Via CLIProxyAPI Plugin Store
+
+Install `muse2api` directly from the CLIProxyAPI Plugin Store UI or CLI.
+
+### Manual Installation
+
+Download the archive for your platform from [GitHub Releases](https://github.com/tuandinh0801/cpa-plugin-muse2api/releases), verify against `checksums.txt`, and extract the single shared library (`muse2api.so`, `muse2api.dylib`, or `muse2api.dll`) into your CLIProxyAPI plugins directory.
+
+## Configuration
+
+Configure the plugin under `plugins.configs.muse2api` in CLIProxyAPI `config.yaml`:
+
+```yaml
+plugins:
+  enabled:
+    - muse2api
+  configs:
+    muse2api:
+      base_url: "http://muse2api:18610"
+      api_key: "your-muse2api-key"
+      admin_url: ""
+      model_prefix: "muse"
+      public_media_url: ""
+      timeout_seconds: 300
+      tool_protocol: true
+```
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `base_url` | `string` | `http://muse2api:18610` | Internal base URL of the `muse2api` sidecar (`http://` or `https://`). |
+| `api_key` | `string` | `""` | Bearer API key (`MUSE2API_KEY`) for authenticating requests to the `muse2api` sidecar. |
+| `admin_url` | `string` | `""` | Optional browser-reachable URL for the full Muse2API Admin UI (e.g. `https://muse-admin.example.com/admin`). |
+| `model_prefix` | `string` | `muse` | Model ID prefix registered in CLIProxyAPI (set `""` for unprefixed model IDs). |
+| `public_media_url` | `string` | `""` | Optional public base URL for `/v1/media/*`; when empty, image requests force `b64_json` responses. |
+| `timeout_seconds` | `integer` | `300` | Request timeout in seconds (clamped between `10` and `900`). |
+| `tool_protocol` | `boolean` | `true` | Enable prompt-injected function calling / `tool_calls` adaptation on `muse2api` (`X-Muse2api-Tool-Protocol`). |
+
+## Registered Models
+
+With the default `model_prefix: "muse"`:
+
+- `muse/muse-spark` (`chat.completions`, `responses`, `messages`)
+- `muse/muse-image` (`images.generations`, `images.edits`)
+- `muse/muse-image-2.0` (`images.generations`, `images.edits`)
+
+## Management Endpoints
+
+All operational routes are registered under CLIProxyAPI's authenticated management prefix:
+
+- `GET /v0/management/plugins/muse2api/status` — Sidecar health and pool status
+- `GET /v0/management/plugins/muse2api/models` — Registered model catalog
+- `GET /v0/management/plugins/muse2api/accounts` — List sidecar accounts
+- `POST /v0/management/plugins/muse2api/accounts/import` — Import Cookie-Editor JSON, cookie object, or raw `Cookie` header
+- `POST /v0/management/plugins/muse2api/quota/refresh` — Refresh account quotas
+- `POST /v0/management/plugins/muse2api/keepalive` — Run account keepalive
+- `POST /v0/management/plugins/muse2api/mcp` — Proxy MCP Streamable HTTP JSON-RPC 2.0 requests to `/mcp`
+- `GET /v0/resource/plugins/muse2api/open` — Static management UI (requires CPA management key in-browser to query the routes above)
+
+## Development & Testing
+
+```bash
+make test
+make vet
+make smoke
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
