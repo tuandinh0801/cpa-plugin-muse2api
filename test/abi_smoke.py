@@ -140,9 +140,22 @@ def main() -> int:
     mgmt_reg = call("management.register", {})
     assert mgmt_reg["ok"] is True, mgmt_reg
     assert len(mgmt_reg["result"]["resources"]) == 1
+    routes = mgmt_reg["result"]["routes"]
+    assert len(routes) == 47, f"expected 47 management routes, got {len(routes)}"
+    for route in routes:
+        p = route["Path"]
+        assert p.startswith("/v0/management/plugins/muse2api/"), route
+        assert not any(ch in p for ch in ":*%\\;?#"), f"non-static route path: {p}"
+        assert ".." not in p and "//" not in p and not p.endswith("/"), f"non-canonical path: {p}"
 
     models_mgmt = call("management.handle", {"Method": "GET", "Path": "/v0/management/plugins/muse2api/models"})
     assert models_mgmt["ok"] is True and models_mgmt["result"]["StatusCode"] == 200, models_mgmt
+
+    bad_id = call("management.handle", {"Method": "DELETE", "Path": "/v0/management/plugins/muse2api/accounts", "Query": {"id": ["../bad"]}})
+    assert bad_id["ok"] is True and bad_id["result"]["StatusCode"] == 400, bad_id
+
+    excluded = call("management.handle", {"Method": "GET", "Path": "/v0/management/plugins/muse2api/apikey"})
+    assert excluded["ok"] is True and excluded["result"]["StatusCode"] == 404, excluded
 
     page = call("management.handle", {"Method": "GET", "Path": "/v0/resource/plugins/muse2api/open"})
     assert page["ok"] is True and page["result"]["StatusCode"] == 200
@@ -150,7 +163,7 @@ def main() -> int:
     assert "Muse2API" in html
 
     plugin.shutdown()
-    print(f"ABI smoke test passed for {lib_path.name}: models={ids}")
+    print(f"ABI smoke test passed for {lib_path.name}: models={ids} routes={len(routes)}")
     return 0
 
 

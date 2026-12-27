@@ -1,6 +1,6 @@
 # Muse2API Plugin for CLIProxyAPI
 
-A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar into CLIProxyAPI.
+A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar into CLIProxyAPI with a built-in all-in-one management control center — no public exposure of the sidecar admin UI required.
 
 ## Features
 
@@ -10,15 +10,18 @@ A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](http
   - Multimodal attachments (text, image, audio, video, file) and inline chat media delivery
   - Hardened tool calling / function calling adaptation via `X-Muse2api-Tool-Protocol` (`tool_protocol: true` by default)
   - Structured JSON output (`response_format`) and RTK tool-output compression (`muse2api` v2.0.8+)
-- **Muse Image (`muse/muse-image`, `muse/muse-image-2.0`)** across `/v1/images/generations` and `/v1/images/edits` (multi-reference editing, optional `public_media_url` or automatic `b64_json` output).
-- **Management & MCP Proxy**:
-  - Account pool inspection (including v2.1+ weekly/24h video quota seconds & cooldowns), Cookie-Editor / cookie header import, quota refresh, keepalive, and live runtime settings (`GET`/`PUT /runtime-settings`)
-  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`, including `ask_muse`, `muse_generate_image`, `muse_edit_image`, `muse_generate_video`, `muse_quota`) with stateless inline artifact delivery (returns images as MCP `image` blocks and videos as MCP `resource` blobs directly to the main agent, strips internal URLs, and immediately deletes temporary sidecar media when `public_media_url` is empty) and extended video timeouts (`video_timeout_seconds: 1200`)
-  - Built-in static management UI at `/v0/resource/plugins/muse2api/open`
+- **Muse Image (`muse/muse-image`, `muse/muse-image-2.0`)** across `/v1/images/generations` and `/v1/images/edits` (multi-reference editing, optional `public_media_url` or stateless automatic `b64_json` output).
+- **All-in-One Plugin Control Center & MCP Proxy**:
+  - Built-in static management UI at `/v0/resource/plugins/muse2api/open` backed by 47 authenticated static routes under `/v0/management/plugins/muse2api/*`
+  - Full account pool lifecycle (Cookie-Editor/header import, Email+Password+2FA bulk Auto-Import with inline challenge screenshot preview, per-account test/relogin/proxy-test/quota/keepalive/cooldown clear/VM reset, invites refresh & CSV/TXT/codes export)
+  - Proxy & WireGuard (`wiremux`) pool management with 4-layer IP quality testing and balanced auto-assignment
+  - Live runtime settings (`GET`/`PUT /runtime-settings`), generation queue settings, task ledger & cleanup, read-only update check, and sidecar readiness/keepalive telemetry
+  - Stateless interactive Test Bench (`POST /test/chat` with `stream: false`, `POST /test/image` forcing inline `b64_json` with immediate sidecar temp-media cleanup)
+  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`, including `ask_muse`, `muse_generate_image`, `muse_edit_image`, `muse_generate_video`, `muse_quota`) with stateless inline artifact delivery (returns images as MCP `image` blocks and videos as MCP `resource` blobs directly to the calling agent, strips internal URLs, and immediately deletes temporary sidecar media when `public_media_url` is empty) and extended video timeouts (`video_timeout_seconds: 1200`)
 
 ## Prerequisites
 
-1. A running [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar reachable from CLIProxyAPI (default `http://muse2api:18610`).
+1. A running [`muse2api`](https://github.com/HadesDev99/muse2api) sidecar reachable internally from CLIProxyAPI (default `http://muse2api:18610`).
 2. An auth file in your CLIProxyAPI `auth-dir` (e.g. `muse2api-sidecar.json`):
 
 ```json
@@ -62,7 +65,7 @@ plugins:
 | --- | --- | --- | --- |
 | `base_url` | `string` | `http://muse2api:18610` | Internal base URL of the `muse2api` sidecar (`http://` or `https://`). |
 | `api_key` | `string` | `""` | Bearer API key (`MUSE2API_KEY`) for authenticating requests to the `muse2api` sidecar. |
-| `admin_url` | `string` | `""` | Optional browser-reachable URL for the full Muse2API Admin UI (e.g. `https://muse-admin.example.com/admin`). |
+| `admin_url` | `string` | `""` | Optional legacy URL for an externally exposed Muse2API Admin UI. Leave empty to operate strictly through the built-in CLIProxyAPI plugin control center. |
 | `model_prefix` | `string` | `muse` | Model ID prefix registered in CLIProxyAPI (set `""` for unprefixed model IDs). |
 | `public_media_url` | `string` | `""` | Optional public base URL for `/v1/media/*`. Leave empty (recommended, stateless) to force `b64_json` on `/v1/images/*`, inline all MCP image/video artifacts directly to the calling agent, strip internal URLs, and immediately delete temporary sidecar media. |
 | `timeout_seconds` | `integer` | `300` | Request timeout in seconds for chat/image calls (clamped between `10` and `1800`). |
@@ -79,18 +82,18 @@ With the default `model_prefix: "muse"`:
 
 ## Management Endpoints
 
-All operational routes are registered under CLIProxyAPI's authenticated management prefix:
+All 47 operational routes are static exact-match paths under CLIProxyAPI's authenticated management prefix (`/v0/management/plugins/muse2api`), using validated query parameters (`?id=`, `?job_id=`, `?index=`) for resource IDs:
 
-- `GET /v0/management/plugins/muse2api/status` — Sidecar health and pool status
-- `GET /v0/management/plugins/muse2api/models` — Registered model catalog
-- `GET /v0/management/plugins/muse2api/accounts` — List sidecar accounts
-- `POST /v0/management/plugins/muse2api/accounts/import` — Import Cookie-Editor JSON, cookie object, or raw `Cookie` header
-- `POST /v0/management/plugins/muse2api/quota/refresh` — Refresh account quotas
-- `POST /v0/management/plugins/muse2api/keepalive` — Run account keepalive
-- `GET /v0/management/plugins/muse2api/runtime-settings` — Read live sidecar runtime settings (`muse2api` v2.0.7+)
-- `PUT /v0/management/plugins/muse2api/runtime-settings` — Update live sidecar runtime settings (`max_concurrency`, `tool_protocol`, `rtk_compress_enabled`, etc.)
-- `POST /v0/management/plugins/muse2api/mcp` — Proxy MCP Streamable HTTP JSON-RPC 2.0 requests to `/mcp`
-- `GET /v0/resource/plugins/muse2api/open` — Static management UI (requires CPA management key in-browser to query the routes above)
+- **Status & Catalog**: `GET /status` (merges `/healthz`, `/admin/status`, best-effort `/readyz` & `/admin/keepalive/status`, plus non-secret runtime flags), `GET /models`
+- **Accounts**: `GET /accounts`, `POST /accounts/import`, `PATCH /accounts?id=`, `DELETE /accounts?id=`, `POST /accounts/cookies?id=`, `POST /accounts/test?id=`, `POST /accounts/proxy-test?id=`, `POST /accounts/quota?id=`, `POST /accounts/keepalive?id=`, `POST /accounts/relogin` (optional `?id=`), `POST /accounts/clear-cooldown?id=`, `POST /accounts/reset-vm?id=`, `POST /quota/refresh`, `POST /keepalive` (`?force=`)
+- **Invites**: `POST /accounts/invite?id=` (`?force=`), `POST /invites/refresh` (`?force=&only_available=`), `GET /invites/export` (`?format=&only_available=&refresh=&force=&account_id=`)
+- **Bulk Auto-Import (Email + Password + 2FA)**: `POST /auto-import/parse`, `POST /auto-import/start`, `GET /auto-import/latest`, `GET /auto-import/status?job_id=`, `GET /auto-import/screenshot?job_id=&index=`, `POST /auto-import/resume?job_id=`, `POST /auto-import/skip?job_id=`, `POST /auto-import/cancel?job_id=`
+- **Proxies & WireGuard**: `GET /proxies`, `POST /proxies`, `POST /proxies/wireguard`, `PATCH /proxies?id=`, `DELETE /proxies?id=` (`?force=`), `POST /proxies/test?id=` (`?auto_disable=`), `POST /proxies/test-all` (`?auto_disable=`), `PUT /proxies/settings`, `POST /proxies/auto-assign`
+- **Settings, Queue, Tasks & Version**: `GET /runtime-settings`, `PUT /runtime-settings`, `GET /generation-queue`, `PUT /generation-queue`, `GET /tasks` (`?limit=&status=&kind=`), `DELETE /tasks?id=`, `POST /tasks/clear`, `GET /update/check` (`?force=`)
+- **Stateless Test Bench & MCP**: `POST /test/chat`, `POST /test/image`, `POST /mcp`
+- **Control Center UI**: `GET /v0/resource/plugins/muse2api/open` (strictly static HTML; requires CPA management key in-browser to query the authenticated routes above)
+
+Intentionally excluded for security and stateless media isolation: `/v1/media/*`, `/admin/media*`, `/admin/tunnel/*`, `/admin/cli-tools/*`, `/admin/apikey*`, `/admin/auth/*`, `/admin/update/upgrade`, and `/admin/repo/*`.
 
 ## Development & Testing
 
