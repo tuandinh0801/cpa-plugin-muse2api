@@ -111,6 +111,8 @@ def main() -> int:
     caps = reg["result"]["capabilities"]
     assert caps["auth_provider"] is True and caps["model_provider"] is True, caps
     assert caps["executor_model_scope"] == "oauth", caps
+    assert "gemini" in caps["executor_input_formats"], caps
+    assert "gemini" in caps["executor_output_formats"], caps
 
     auth_id = call("auth.identifier", {})
     assert auth_id["ok"] is True and auth_id["result"]["identifier"] == "muse2api", auth_id

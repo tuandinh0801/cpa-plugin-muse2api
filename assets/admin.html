@@ -151,7 +151,7 @@
         <div class="stat"><div class="stat-label">Queue / Concurrency</div><div class="stat-value" id="statQueue">—</div></div>
       </div>
       <p class="muted" id="adminUrlTip" style="margin:10px 0 0;">
-        Tip: Set <code>plugins.configs.muse2api.admin_url</code> (e.g. <code>https://muse-admin.example.com/admin</code>) to embed or launch the full Muse2API Admin UI (Guided Login, WireGuard proxies, Media, Studio).
+        Tip: Set <code>plugins.configs.muse2api.admin_url</code> (e.g. <code>https://muse-admin.example.com/admin</code>) to embed or launch the full Muse2API Admin UI (Guided Login, WireGuard/wiremux proxies, Live Settings, Media, Studio).
       </p>
     </div>
 
@@ -357,7 +357,8 @@
         document.getElementById("statBrowser").textContent = st.browser_running
           ? "Browser Active"
           : (st.rust_worker ? ("Rust Noise (" + (st.transport || "auto") + ")") : "Noise Direct");
-        document.getElementById("statQueue").textContent = (st.rust_active_tasks ?? st.active_tasks ?? 0) + " / " + (st.max_concurrency ?? "—");
+        const maxConc = st.max_concurrency ?? (st.runtime_settings && st.runtime_settings.max_concurrency) ?? "—";
+        document.getElementById("statQueue").textContent = (st.rust_active_tasks ?? st.active_tasks ?? 0) + " / " + maxConc;
       } else {
         setStatusBadge(false, "Sidecar Offline");
         showAlert((d && d.error) || "muse2api sidecar unreachable", "err");
@@ -366,6 +367,43 @@
       setStatusBadge(false, "Disconnected");
       showAlert(e.message, "err");
     }
+  }
+
+  function formatCooldown(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (s >= 3600) {
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return m > 0 ? (h + "h " + m + "m") : (h + "h");
+    }
+    if (s >= 60) return Math.ceil(s / 60) + "m";
+    return s + "s";
+  }
+
+  function formatAccountStatus(a) {
+    if (a.enabled === false || a.disabled) return "Disabled";
+    if (a.ok === false) return a.last_error ? "Error" : "Unhealthy";
+    if (a.ok === true) return "Healthy";
+    return a.status || (a.last_error ? "Error" : "Ready");
+  }
+
+  function formatVideoQuota(a) {
+    if (a.video_enabled === false) return "Video Off";
+    if (typeof a.video_cooldown_left === "number" && a.video_cooldown_left > 0) {
+      const left = formatCooldown(a.video_cooldown_left);
+      return a.video_cooldown_reason ? ("Cooling (" + left + " · " + a.video_cooldown_reason + ")") : ("Cooling (" + left + ")");
+    }
+    if (a.video_7d_sec != null || a.video_24h_sec != null) {
+      const s7 = Number(a.video_7d_sec || 0);
+      const s24 = Number(a.video_24h_sec || 0);
+      let label = "7d: " + s7 + "s · 24h: " + s24 + "s";
+      if (typeof a.video_recovering_24h_sec === "number" && a.video_recovering_24h_sec > 0) {
+        label += " (+" + a.video_recovering_24h_sec + "s/24h)";
+      }
+      return label;
+    }
+    if (a.video_quota_remaining != null) return String(a.video_quota_remaining);
+    return a.quota_note || "—";
   }
 
   async function loadAccounts() {
@@ -384,9 +422,9 @@
         const idCell = document.createElement("td");
         idCell.textContent = (a.label || a.name || a.id || "—");
         const stCell = document.createElement("td");
-        stCell.textContent = (a.enabled === false || a.disabled) ? "Disabled" : (a.status || (a.last_error ? "Error" : "Ready"));
+        stCell.textContent = formatAccountStatus(a);
         const qCell = document.createElement("td");
-        qCell.textContent = a.video_quota_remaining != null ? String(a.video_quota_remaining) : (a.quota_note || "—");
+        qCell.textContent = formatVideoQuota(a);
         const luCell = document.createElement("td");
         const lu = a.last_used ?? a.last_used_at;
         luCell.textContent = typeof lu === "number" && lu > 0 ? new Date(lu * 1000).toLocaleString() : (lu ? String(lu) : "—");

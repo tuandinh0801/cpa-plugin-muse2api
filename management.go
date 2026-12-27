@@ -57,6 +57,8 @@ func (p *pluginRuntime) registerManagement(req rpcRequest) any {
 			map[string]any{"Method": http.MethodPost, "Path": pluginMgmtBase + "/accounts/import", "Description": "Import a Muse2API account cookie"},
 			map[string]any{"Method": http.MethodPost, "Path": pluginMgmtBase + "/quota/refresh", "Description": "Refresh Muse2API account quotas"},
 			map[string]any{"Method": http.MethodPost, "Path": pluginMgmtBase + "/keepalive", "Description": "Run Muse2API account keepalive"},
+			map[string]any{"Method": http.MethodGet, "Path": pluginMgmtBase + "/runtime-settings", "Description": "Read Muse2API live runtime settings"},
+			map[string]any{"Method": http.MethodPut, "Path": pluginMgmtBase + "/runtime-settings", "Description": "Update Muse2API live runtime settings"},
 			map[string]any{"Method": http.MethodPost, "Path": pluginMgmtBase + "/mcp", "Description": "Proxy MCP Streamable HTTP JSON-RPC 2.0 requests to muse2api /mcp"},
 		},
 	}
@@ -138,6 +140,17 @@ func (p *pluginRuntime) handleManagement(req rpcRequest) (any, error) {
 		return p.proxyManagementJSON(cfg, http.MethodPost, "/admin/quota", nil, req.Body), nil
 	case req.Method == http.MethodPost && req.Path == pluginMgmtBase+"/keepalive":
 		return p.proxyManagementJSON(cfg, http.MethodPost, "/admin/accounts/keepalive", nil, req.Body), nil
+	case req.Method == http.MethodGet && req.Path == pluginMgmtBase+"/runtime-settings":
+		return p.proxyManagementJSON(cfg, http.MethodGet, "/admin/runtime-settings", nil, nil), nil
+	case req.Method == http.MethodPut && req.Path == pluginMgmtBase+"/runtime-settings":
+		if len(req.Body) > maxImportBodyBytes {
+			return managementJSON(http.StatusRequestEntityTooLarge, map[string]any{"error": "Runtime settings payload too large"}), nil
+		}
+		trimmed := bytes.TrimSpace(req.Body)
+		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+			return managementJSON(http.StatusBadRequest, map[string]any{"error": "Runtime settings body must be a valid JSON object"}), nil
+		}
+		return p.proxyManagementJSON(cfg, http.MethodPut, "/admin/runtime-settings", nil, trimmed), nil
 	case req.Method == http.MethodPost && req.Path == pluginMgmtBase+"/mcp":
 		return p.proxyManagementMCP(cfg, req.Body), nil
 	default:

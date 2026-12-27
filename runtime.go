@@ -121,6 +121,7 @@ type rpcRequest struct {
 	RequestedModel string
 	SourceFormat   string
 	Format         string
+	Alt            string
 	Payload        []byte
 	Metadata       map[string]any
 	StreamID       string `json:"stream_id"`
@@ -277,6 +278,12 @@ func dispatch(p *pluginRuntime, method string, raw json.RawMessage, host hostCal
 		return okEnvelope(res)
 	case "executor.execute_stream":
 		res, err := p.execute(req, true, host)
+		if err != nil {
+			return errorEnvelope(err)
+		}
+		return okEnvelope(res)
+	case "executor.count_tokens":
+		res, err := p.countTokens(req)
 		if err != nil {
 			return errorEnvelope(err)
 		}

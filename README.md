@@ -4,16 +4,16 @@ A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](http
 
 ## Features
 
-- **Muse Spark (`muse/muse-spark`)** across OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Anthropic Messages (`/v1/messages`):
+- **Muse Spark (`muse/muse-spark`)** across OpenAI Chat Completions (`/v1/chat/completions`), OpenAI Responses (`/v1/responses` & `/v1/responses/compact`), Anthropic Messages (`/v1/messages` & `/v1/messages/count_tokens`), and Google Gemini (`/v1beta/models/{model}:generateContent` & `:streamGenerateContent`):
   - Streaming reasoning & commentary support
   - Thread prefix cache & session forwarding (`X-Session-Id` / `Session-Id` / `X-Conversation-Id` / `X-Thread-Id`)
-  - Multimodal attachments (text, image, audio, video, file)
-  - Tool calling / function calling adaptation via `X-Muse2api-Tool-Protocol` (`tool_protocol: true` by default)
-  - Structured JSON output (`response_format`)
+  - Multimodal attachments (text, image, audio, video, file) and inline chat media delivery
+  - Hardened tool calling / function calling adaptation via `X-Muse2api-Tool-Protocol` (`tool_protocol: true` by default)
+  - Structured JSON output (`response_format`) and RTK tool-output compression (`muse2api` v2.0.8+)
 - **Muse Image (`muse/muse-image`, `muse/muse-image-2.0`)** across `/v1/images/generations` and `/v1/images/edits` (multi-reference editing, optional `public_media_url` or automatic `b64_json` output).
 - **Management & MCP Proxy**:
-  - Account pool inspection, Cookie-Editor / cookie header import, quota refresh, and keepalive
-  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`)
+  - Account pool inspection (including v2.1+ weekly/24h video quota seconds & cooldowns), Cookie-Editor / cookie header import, quota refresh, keepalive, and live runtime settings (`GET`/`PUT /runtime-settings`)
+  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`, including `ask_muse`, `muse_generate_image`, `muse_edit_image`, `muse_generate_video`, `muse_quota`)
   - Built-in static management UI at `/v0/resource/plugins/muse2api/open`
 
 ## Prerequisites
@@ -71,7 +71,7 @@ plugins:
 
 With the default `model_prefix: "muse"`:
 
-- `muse/muse-spark` (`chat.completions`, `responses`, `messages`)
+- `muse/muse-spark` (`chat.completions`, `responses`, `messages`, `generateContent`, `streamGenerateContent`)
 - `muse/muse-image` (`images.generations`, `images.edits`)
 - `muse/muse-image-2.0` (`images.generations`, `images.edits`)
 
@@ -85,6 +85,8 @@ All operational routes are registered under CLIProxyAPI's authenticated manageme
 - `POST /v0/management/plugins/muse2api/accounts/import` — Import Cookie-Editor JSON, cookie object, or raw `Cookie` header
 - `POST /v0/management/plugins/muse2api/quota/refresh` — Refresh account quotas
 - `POST /v0/management/plugins/muse2api/keepalive` — Run account keepalive
+- `GET /v0/management/plugins/muse2api/runtime-settings` — Read live sidecar runtime settings (`muse2api` v2.0.7+)
+- `PUT /v0/management/plugins/muse2api/runtime-settings` — Update live sidecar runtime settings (`max_concurrency`, `tool_protocol`, `rtk_compress_enabled`, etc.)
 - `POST /v0/management/plugins/muse2api/mcp` — Proxy MCP Streamable HTTP JSON-RPC 2.0 requests to `/mcp`
 - `GET /v0/resource/plugins/muse2api/open` — Static management UI (requires CPA management key in-browser to query the routes above)
 

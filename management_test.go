@@ -48,6 +48,17 @@ func TestManagementRoutesAndAdminHTML(t *testing.T) {
 			_, _ = w.Write([]byte(`{"checked":2}`))
 		case "/admin/accounts/keepalive":
 			_, _ = w.Write([]byte(`{"renewed":2}`))
+		case "/admin/runtime-settings":
+			if r.Header.Get("Authorization") != "Bearer "+sidecarKey {
+				http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			if r.Method == http.MethodPut {
+				bodyBytes, _ := io.ReadAll(r.Body)
+				_, _ = w.Write([]byte(`{"ok":true,"settings":` + string(bodyBytes) + `}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"settings":{"max_concurrency":16,"tool_protocol":false,"rtk_compress_enabled":true}}`))
 		case "/mcp":
 			if r.Header.Get("Authorization") != "Bearer "+sidecarKey {
 				http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
@@ -79,7 +90,7 @@ func TestManagementRoutesAndAdminHTML(t *testing.T) {
 	}
 	routes := regMgmt["routes"].([]any)
 	resources := regMgmt["resources"].([]any)
-	if len(routes) != 7 || len(resources) != 1 {
+	if len(routes) != 9 || len(resources) != 1 {
 		t.Fatalf("unexpected routes/resources counts: routes=%d resources=%d", len(routes), len(resources))
 	}
 
@@ -234,5 +245,43 @@ func TestManagementRoutesAndAdminHTML(t *testing.T) {
 	ok, mcpNotifRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", mcpNotifReq, nil))
 	if !ok || errObj != nil || int(mcpNotifRes["StatusCode"].(float64)) != http.StatusAccepted {
 		t.Fatalf("expected 202 for MCP notification, got ok=%v err=%+v res=%+v", ok, errObj, mcpNotifRes)
+	}
+
+	// 8. Live runtime settings GET & PUT proxy (muse2api v2.0.7+)
+	getSettingsReq, _ := json.Marshal(map[string]any{
+		"Method": "GET",
+		"Path":   "/v0/management/plugins/muse2api/runtime-settings",
+	})
+	ok, getSettingsRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", getSettingsReq, nil))
+	if !ok || errObj != nil || int(getSettingsRes["StatusCode"].(float64)) != http.StatusOK {
+		t.Fatalf("expected 200 for GET runtime-settings, got ok=%v err=%+v res=%+v", ok, errObj, getSettingsRes)
+	}
+	settingsBody, _ := base64.StdEncoding.DecodeString(getSettingsRes["Body"].(string))
+	if !strings.Contains(string(settingsBody), `"rtk_compress_enabled":true`) {
+		t.Fatalf("unexpected GET runtime-settings body: %s", string(settingsBody))
+	}
+
+	putSettingsReq, _ := json.Marshal(map[string]any{
+		"Method": "PUT",
+		"Path":   "/v0/management/plugins/muse2api/runtime-settings",
+		"Body":   []byte(`{"max_concurrency":32,"rtk_compress_enabled":true}`),
+	})
+	ok, putSettingsRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", putSettingsReq, nil))
+	if !ok || errObj != nil || int(putSettingsRes["StatusCode"].(float64)) != http.StatusOK {
+		t.Fatalf("expected 200 for PUT runtime-settings, got ok=%v err=%+v res=%+v", ok, errObj, putSettingsRes)
+	}
+	putBody, _ := base64.StdEncoding.DecodeString(putSettingsRes["Body"].(string))
+	if !strings.Contains(string(putBody), `"max_concurrency":32`) {
+		t.Fatalf("unexpected PUT runtime-settings body: %s", string(putBody))
+	}
+
+	badSettingsReq, _ := json.Marshal(map[string]any{
+		"Method": "PUT",
+		"Path":   "/v0/management/plugins/muse2api/runtime-settings",
+		"Body":   []byte(`["not-an-object"]`),
+	})
+	ok, badSettingsRes, _ := decodeEnvelope(t, dispatch(rt, "management.handle", badSettingsReq, nil))
+	if !ok || int(badSettingsRes["StatusCode"].(float64)) != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid PUT runtime-settings, got %+v", badSettingsRes)
 	}
 }

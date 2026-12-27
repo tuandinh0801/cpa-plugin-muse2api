@@ -40,6 +40,16 @@ func TestPluginRegisterAndModelPrefix(t *testing.T) {
 	if _, hasRouter := caps["model_router"]; hasRouter {
 		t.Fatalf("model_router should not be declared in capabilities: %+v", caps)
 	}
+	inFmts := caps["executor_input_formats"].([]any)
+	hasGemini := false
+	for _, f := range inFmts {
+		if f == "gemini" {
+			hasGemini = true
+		}
+	}
+	if !hasGemini {
+		t.Fatalf("expected gemini in executor_input_formats, got %+v", inFmts)
+	}
 
 	ok, modelsRes, errObj := decodeEnvelope(t, dispatch(rt, "model.static", nil, nil))
 	if !ok || errObj != nil {
@@ -156,6 +166,7 @@ func TestModelRoute(t *testing.T) {
 		{"spark openai", "muse/muse-spark", "openai", true},
 		{"spark responses", "muse/muse-spark", "openai-response", true},
 		{"spark claude", "muse/muse-spark", "claude", true},
+		{"spark gemini", "muse/muse-spark", "gemini", true},
 		{"image1 openai-image", "muse/muse-image", "openai-image", true},
 		{"image2 openai-image", "muse/muse-image-2.0", "openai-image", true},
 		{"image wrong format", "muse/muse-image", "claude", false},

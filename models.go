@@ -45,10 +45,10 @@ func (p *pluginRuntime) modelCatalog() []map[string]any {
 			"Type":                       "openai",
 			"DisplayName":                "Muse Spark",
 			"Name":                       "muse-spark",
-			"Description":                "Muse Spark text & multimodal chat (image/audio/video/file), reasoning stream, and structured output via muse2api",
+			"Description":                "Muse Spark text & multimodal chat (image/audio/video/file), reasoning stream, tool calling, and structured output via muse2api",
 			"SupportedInputModalities":   []string{"text", "image", "audio", "video", "file"},
 			"SupportedOutputModalities":  []string{"text"},
-			"SupportedGenerationMethods": []string{"chat.completions", "responses", "messages"},
+			"SupportedGenerationMethods": []string{"chat.completions", "responses", "messages", "generateContent", "streamGenerateContent"},
 		},
 		{
 			"ID":                         prefixedModelID("muse-image", prefix),
@@ -111,7 +111,7 @@ func (p *pluginRuntime) routeModel(req rpcRequest) map[string]any {
 		if srcFmt == "" {
 			return map[string]any{"Handled": true, "TargetKind": "self", "Reason": "muse2api chat model"}
 		}
-		if norm, _, err := normalizeExecutorFormat(srcFmt); err == nil && (norm == "openai" || norm == "openai-response" || norm == "claude") {
+		if norm, _, err := normalizeExecutorFormat(srcFmt); err == nil && (norm == "openai" || norm == "openai-response" || norm == "claude" || norm == "gemini") {
 			return map[string]any{"Handled": true, "TargetKind": "self", "Reason": "muse2api chat model"}
 		}
 	}

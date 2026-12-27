@@ -21,7 +21,7 @@ const (
 	defaultGitHubRepo   = "https://github.com/tuandinh0801/cpa-plugin-muse2api"
 )
 
-var pluginVersion = "0.2.2"
+var pluginVersion = "0.3.0"
 
 type pluginConfig struct {
 	BaseURL        string
@@ -116,7 +116,7 @@ func pluginMetadata() map[string]any {
 		"Version":          pluginVersion,
 		"Author":           "tuandinh0801",
 		"GitHubRepository": defaultGitHubRepo,
-		"Description":      "Bridge plugin for muse2api (Muse Spark chat/responses/messages with reasoning stream, thread cache, multimodal attachments, structured output, MCP proxy, and Muse Image generation/editing).",
+		"Description":      "Bridge plugin for muse2api v2.1+ (Muse Spark OpenAI/Responses/Anthropic/Gemini chat with reasoning stream, thread cache, multimodal attachments, structured output, count_tokens, compaction, MCP proxy, live runtime settings, and Muse Image generation/editing).",
 		"ConfigFields": []map[string]any{
 			{
 				"Name":        "base_url",
@@ -173,8 +173,8 @@ func registrationResponse() map[string]any {
 			"model_provider":          true,
 			"executor":                true,
 			"executor_model_scope":    "oauth",
-			"executor_input_formats":  []string{"openai", "openai-response", "claude", "openai-image"},
-			"executor_output_formats": []string{"openai", "openai-response", "claude", "openai-image"},
+			"executor_input_formats":  []string{"openai", "openai-response", "claude", "gemini", "openai-image"},
+			"executor_output_formats": []string{"openai", "openai-response", "claude", "gemini", "openai-image"},
 			"management_api":          true,
 		},
 	}

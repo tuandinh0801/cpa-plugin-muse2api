@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -21,6 +22,8 @@ func normalizeExecutorFormat(format string) (string, string, error) {
 		return "openai-response", "/v1/responses", nil
 	case "claude", "anthropic", "messages":
 		return "claude", "/v1/messages", nil
+	case "gemini", "google", "gemini-cli", "generative-language":
+		return "gemini", "", nil
 	case "openai-image":
 		return "openai-image", "", nil
 	default:
@@ -55,6 +58,26 @@ func rewriteJSONModel(payload []byte, targetModel string, forceStream *bool) ([]
 		return nil, failure(http.StatusInternalServerError, "failed to encode request payload")
 	}
 	return out, nil
+}
+
+func prepareGeminiPayload(payload []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) == 0 {
+		return nil, failure(http.StatusBadRequest, "request payload is empty")
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &doc); err != nil || doc == nil {
+		return nil, failure(http.StatusBadRequest, "request payload must be a JSON object")
+	}
+	if _, hasContents := doc["contents"]; !hasContents {
+		if inner, hasReq := doc["request"]; hasReq {
+			innerTrimmed := bytes.TrimSpace(inner)
+			if len(innerTrimmed) > 0 && innerTrimmed[0] == '{' {
+				return innerTrimmed, nil
+			}
+		}
+	}
+	return trimmed, nil
 }
 
 func (p *pluginRuntime) execute(req rpcRequest, stream bool, host hostCaller) (any, error) {
@@ -97,14 +120,38 @@ func (p *pluginRuntime) execute(req rpcRequest, stream bool, host hostCaller) (a
 		targetModel = "muse-spark"
 	}
 
-	var forceStream *bool
-	if stream {
-		t := true
-		forceStream = &t
-	}
-	bodyBytes, err := rewriteJSONModel(req.Payload, targetModel, forceStream)
-	if err != nil {
-		return nil, err
+	var bodyBytes []byte
+	alt := strings.ToLower(strings.TrimSpace(req.Alt))
+	if normFormat == "openai-response" && alt == "responses/compact" {
+		if stream {
+			return nil, failure(http.StatusBadRequest, "streaming is not supported for /v1/responses/compact")
+		}
+		endpointPath = "/v1/responses/compact"
+		bodyBytes, err = rewriteJSONModel(req.Payload, targetModel, nil)
+		if err != nil {
+			return nil, err
+		}
+	} else if normFormat == "gemini" {
+		bodyBytes, err = prepareGeminiPayload(req.Payload)
+		if err != nil {
+			return nil, err
+		}
+		escapedModel := url.PathEscape(targetModel)
+		if stream {
+			endpointPath = "/v1beta/models/" + escapedModel + ":streamGenerateContent?alt=sse"
+		} else {
+			endpointPath = "/v1beta/models/" + escapedModel + ":generateContent"
+		}
+	} else {
+		var forceStream *bool
+		if stream {
+			t := true
+			forceStream = &t
+		}
+		bodyBytes, err = rewriteJSONModel(req.Payload, targetModel, forceStream)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	upstreamURL := cfg.BaseURL + endpointPath
@@ -178,6 +225,78 @@ func (p *pluginRuntime) execute(req rpcRequest, stream bool, host hostCaller) (a
 	return map[string]any{
 		"Payload": respBody,
 		"Headers": respHeaders,
+	}, nil
+}
+
+func (p *pluginRuntime) countTokens(req rpcRequest) (any, error) {
+	if len(req.Payload) > maxWireBytes {
+		return nil, failure(http.StatusRequestEntityTooLarge, "request payload exceeds size limit")
+	}
+
+	rawFormat := req.Format
+	if strings.TrimSpace(rawFormat) == "" && strings.TrimSpace(req.SourceFormat) != "" {
+		rawFormat = req.SourceFormat
+	}
+	normFormat, _, err := normalizeExecutorFormat(rawFormat)
+	if err != nil {
+		return nil, err
+	}
+	if normFormat != "claude" {
+		return nil, failureWithCode(
+			http.StatusNotImplemented,
+			"muse2api_unsupported_count_tokens",
+			fmt.Sprintf("muse2api count_tokens is only supported for claude format, got %q", normFormat),
+			false,
+		)
+	}
+
+	cfg := p.getConfig()
+	targetModel := stripModelPrefix(req.Model, cfg.ModelPrefix)
+	if targetModel == "" {
+		var probe struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(req.Payload, &probe)
+		targetModel = stripModelPrefix(probe.Model, cfg.ModelPrefix)
+	}
+	if targetModel == "" {
+		targetModel = "muse-spark"
+	}
+
+	bodyBytes, err := rewriteJSONModel(req.Payload, targetModel, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(p.ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+"/v1/messages/count_tokens", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, failure(http.StatusBadRequest, "invalid upstream count_tokens request: %v", err)
+	}
+	applyUpstreamHeaders(httpReq, req.Headers, cfg, "claude")
+
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, failure(http.StatusBadGateway, "failed to reach muse2api sidecar: %v", sanitizeErr(err, cfg.APIKey))
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxWireBytes+1))
+	if err != nil {
+		return nil, failure(http.StatusBadGateway, "failed to read muse2api count_tokens response: %v", sanitizeErr(err, cfg.APIKey))
+	}
+	if len(respBody) > maxWireBytes {
+		return nil, failure(http.StatusBadGateway, "muse2api count_tokens response exceeded size limit")
+	}
+	if resp.StatusCode >= 400 {
+		return nil, upstreamError(resp.StatusCode, respBody, cfg.APIKey)
+	}
+
+	return map[string]any{
+		"Payload": respBody,
+		"Headers": filterUpstreamHeaders(resp.Header),
 	}, nil
 }
 
