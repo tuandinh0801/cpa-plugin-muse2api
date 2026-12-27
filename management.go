@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -21,9 +24,12 @@ var adminHTML string
 var adminTemplate = template.Must(template.New("admin").Parse(adminHTML))
 
 const (
-	mgmtTimeout          = 10 * time.Second
-	maxImportBodyBytes   = 2 << 20
-	maxMgmtResponseBytes = 8 << 20
+	mgmtTimeout            = 10 * time.Second
+	mediaFetchTimeout      = 30 * time.Second
+	maxImportBodyBytes     = 2 << 20
+	maxMgmtResponseBytes   = 8 << 20
+	maxMCPInlineImageBytes = 12 << 20
+	maxMCPInlineImages     = 4
 )
 
 func (p *pluginRuntime) registerManagement(req rpcRequest) any {
@@ -265,15 +271,34 @@ func (p *pluginRuntime) callSidecar(cfg pluginConfig, method, pathWithQuery stri
 	return resp.StatusCode, respBody, nil
 }
 
+func mcpCallTimeout(cfg pluginConfig, body []byte) time.Duration {
+	timeoutSec := cfg.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = defaultTimeoutSec
+	}
+	var rpc struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(body, &rpc) == nil && rpc.Method == "tools/call" && rpc.Params.Name == "muse_generate_video" {
+		vSec := cfg.VideoTimeoutSeconds
+		if vSec <= 0 {
+			vSec = defaultVideoTimeout
+		}
+		if vSec > timeoutSec {
+			timeoutSec = vSec
+		}
+	}
+	return time.Duration(timeoutSec) * time.Second
+}
+
 func (p *pluginRuntime) proxyManagementMCP(cfg pluginConfig, body []byte) map[string]any {
 	if len(body) > maxWireBytes {
 		return managementJSON(http.StatusRequestEntityTooLarge, map[string]any{"error": "MCP request payload exceeds size limit"})
 	}
-	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = time.Duration(defaultTimeoutSec) * time.Second
-	}
-	ctx, cancel := context.WithTimeout(p.ctx, timeout)
+	ctx, cancel := context.WithTimeout(p.ctx, mcpCallTimeout(cfg, body))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+"/mcp", bytes.NewReader(body))
@@ -308,7 +333,199 @@ func (p *pluginRuntime) proxyManagementMCP(cfg pluginConfig, body []byte) map[st
 		}
 		return managementJSON(resp.StatusCode, map[string]any{"error": msg})
 	}
+	if resp.StatusCode == http.StatusOK {
+		respBody = p.enrichMCPMediaResponse(cfg, respBody)
+	}
 	return managementResponse(resp.StatusCode, "application/json", respBody)
+}
+
+func extractMediaFilename(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	mediaPath := ""
+	if strings.HasPrefix(trimmed, "/v1/media/") {
+		mediaPath = trimmed
+	} else if u, err := url.Parse(trimmed); err == nil && strings.HasPrefix(u.Path, "/v1/media/") {
+		mediaPath = u.Path
+	}
+	if mediaPath == "" {
+		return ""
+	}
+	name := strings.TrimPrefix(mediaPath, "/v1/media/")
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return ""
+	}
+	return name
+}
+
+func isImageMediaFilename(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *pluginRuntime) fetchSidecarImageInline(cfg pluginConfig, filename string) (string, string, bool) {
+	ctx, cancel := context.WithTimeout(p.ctx, mediaFetchTimeout)
+	defer cancel()
+
+	target := cfg.BaseURL + "/v1/media/" + url.PathEscape(filename)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", "", false
+	}
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return "", "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPInlineImageBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxMCPInlineImageBytes {
+		return "", "", false
+	}
+
+	mimeType := ""
+	if ct := strings.TrimSpace(resp.Header.Get("Content-Type")); ct != "" {
+		if mt, _, err := mime.ParseMediaType(ct); err == nil {
+			mimeType = strings.ToLower(strings.TrimSpace(mt))
+		}
+	}
+	if !strings.HasPrefix(mimeType, "image/") {
+		detected := strings.ToLower(http.DetectContentType(raw))
+		if strings.HasPrefix(detected, "image/") {
+			mimeType = detected
+		} else {
+			extMime := strings.ToLower(mime.TypeByExtension(path.Ext(filename)))
+			if strings.HasPrefix(extMime, "image/") {
+				mimeType = extMime
+			}
+		}
+	}
+	if !strings.HasPrefix(mimeType, "image/") {
+		return "", "", false
+	}
+
+	return base64.StdEncoding.EncodeToString(raw), mimeType, true
+}
+
+func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte) []byte {
+	var envelope map[string]any
+	if err := json.Unmarshal(respBody, &envelope); err != nil || envelope == nil {
+		return respBody
+	}
+	result, ok := envelope["result"].(map[string]any)
+	if !ok || result == nil {
+		return respBody
+	}
+	if isErr, _ := result["isError"].(bool); isErr {
+		return respBody
+	}
+	content, ok := result["content"].([]any)
+	if !ok || len(content) == 0 {
+		return respBody
+	}
+
+	modified := false
+	var extraBlocks []any
+	inlinedCount := 0
+
+	for _, rawBlock := range content {
+		block, ok := rawBlock.(map[string]any)
+		if !ok || block["type"] != "text" {
+			continue
+		}
+		text, _ := block["text"].(string)
+		trimmed := strings.TrimSpace(text)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &doc); err != nil || doc == nil {
+			continue
+		}
+
+		docChanged := false
+		// Case 1: Image generation/edit response {"created": ..., "data": [{"url": ..., "kind": "image"}]}
+		if items, ok := doc["data"].([]any); ok {
+			for _, rawItem := range items {
+				item, ok := rawItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				u, _ := item["url"].(string)
+				fname := extractMediaFilename(u)
+				if fname == "" {
+					continue
+				}
+				if cfg.PublicMediaURL != "" {
+					rewritten := cfg.PublicMediaURL + "/v1/media/" + fname
+					if rewritten != u {
+						item["url"] = rewritten
+						docChanged = true
+					}
+				}
+				kind, _ := item["kind"].(string)
+				if inlinedCount < maxMCPInlineImages && (strings.EqualFold(kind, "image") || (kind == "" && isImageMediaFilename(fname))) {
+					if b64, mimeType, ok := p.fetchSidecarImageInline(cfg, fname); ok {
+						extraBlocks = append(extraBlocks, map[string]any{
+							"type":     "image",
+							"data":     b64,
+							"mimeType": mimeType,
+						})
+						inlinedCount++
+					}
+				}
+			}
+		}
+
+		// Case 2: Single media object response (e.g. muse_generate_video {"url": ..., "filename": ..., "kind": "video"})
+		if u, ok := doc["url"].(string); ok {
+			fname := extractMediaFilename(u)
+			if fname == "" {
+				if fn, ok := doc["filename"].(string); ok {
+					fname = extractMediaFilename("/v1/media/" + strings.TrimSpace(fn))
+				}
+			}
+			if fname != "" && cfg.PublicMediaURL != "" {
+				rewritten := cfg.PublicMediaURL + "/v1/media/" + fname
+				if rewritten != u {
+					doc["url"] = rewritten
+					docChanged = true
+				}
+			}
+		}
+
+		if docChanged {
+			if updatedText, err := json.MarshalIndent(doc, "", "  "); err == nil {
+				block["text"] = string(updatedText)
+				modified = true
+			}
+		}
+	}
+
+	if len(extraBlocks) > 0 {
+		result["content"] = append(content, extraBlocks...)
+		modified = true
+	}
+	if !modified {
+		return respBody
+	}
+	out, err := json.Marshal(envelope)
+	if err != nil || len(out) > maxWireBytes {
+		return respBody
+	}
+	return out
 }
 
 func httpStatusText(code int) string {

@@ -12,43 +12,47 @@ const (
 	pluginID            = "muse2api"
 	providerID          = "muse2api"
 	schemaVersion       = uint32(16)
-	defaultBaseURL      = "http://muse2api:18610"
-	defaultModelPrefix  = "muse"
-	defaultTimeoutSec   = 300
-	defaultToolProtocol = true
-	minTimeoutSec       = 10
-	maxTimeoutSec       = 900
-	defaultGitHubRepo   = "https://github.com/tuandinh0801/cpa-plugin-muse2api"
+	defaultBaseURL        = "http://muse2api:18610"
+	defaultModelPrefix    = "muse"
+	defaultTimeoutSec     = 300
+	defaultVideoTimeout   = 1200
+	defaultToolProtocol   = true
+	minTimeoutSec         = 10
+	maxTimeoutSec         = 1800
+	defaultGitHubRepo     = "https://github.com/tuandinh0801/cpa-plugin-muse2api"
 )
 
 var pluginVersion = "0.3.0"
 
 type pluginConfig struct {
-	BaseURL        string
-	APIKey         string
-	AdminURL       string
-	ModelPrefix    string
-	PublicMediaURL string
-	TimeoutSeconds int
-	ToolProtocol   bool
+	BaseURL             string
+	APIKey              string
+	AdminURL            string
+	ModelPrefix         string
+	PublicMediaURL      string
+	TimeoutSeconds      int
+	VideoTimeoutSeconds int
+	ToolProtocol        bool
 }
 
 type rawPluginConfig struct {
-	BaseURL        string  `yaml:"base_url"`
-	APIKey         string  `yaml:"api_key"`
-	AdminURL       string  `yaml:"admin_url"`
-	ModelPrefix    *string `yaml:"model_prefix"`
-	PublicMediaURL string  `yaml:"public_media_url"`
-	TimeoutSeconds int     `yaml:"timeout_seconds"`
-	ToolProtocol   *bool   `yaml:"tool_protocol"`
+	BaseURL             string  `yaml:"base_url"`
+	APIKey              string  `yaml:"api_key"`
+	AdminURL            string  `yaml:"admin_url"`
+	ModelPrefix         *string `yaml:"model_prefix"`
+	PublicMediaURL      string  `yaml:"public_media_url"`
+	TimeoutSeconds      int     `yaml:"timeout_seconds"`
+	VideoTimeoutSeconds int     `yaml:"video_timeout_seconds"`
+	ToolProtocol        *bool   `yaml:"tool_protocol"`
 }
 
 func defaultPluginConfig() pluginConfig {
 	return pluginConfig{
-		BaseURL:        defaultBaseURL,
-		ModelPrefix:    defaultModelPrefix,
-		TimeoutSeconds: defaultTimeoutSec,
-		ToolProtocol:   defaultToolProtocol,
+		BaseURL:             defaultBaseURL,
+		ModelPrefix:         defaultModelPrefix,
+		TimeoutSeconds:      defaultTimeoutSec,
+		VideoTimeoutSeconds: defaultVideoTimeout,
+		ToolProtocol:        defaultToolProtocol,
 	}
 }
 
@@ -103,6 +107,16 @@ func parseConfigYAML(raw []byte) (pluginConfig, error) {
 		}
 		cfg.TimeoutSeconds = t
 	}
+	if parsed.VideoTimeoutSeconds > 0 {
+		vt := parsed.VideoTimeoutSeconds
+		if vt < minTimeoutSec {
+			vt = minTimeoutSec
+		}
+		if vt > maxTimeoutSec {
+			vt = maxTimeoutSec
+		}
+		cfg.VideoTimeoutSeconds = vt
+	}
 	if parsed.ToolProtocol != nil {
 		cfg.ToolProtocol = *parsed.ToolProtocol
 	}
@@ -152,7 +166,13 @@ func pluginMetadata() map[string]any {
 				"Name":        "timeout_seconds",
 				"Type":        "integer",
 				"Default":     defaultTimeoutSec,
-				"Description": "Request timeout in seconds (clamped between 10 and 900).",
+				"Description": "Request timeout in seconds for chat/image calls (clamped between 10 and 1800).",
+			},
+			{
+				"Name":        "video_timeout_seconds",
+				"Type":        "integer",
+				"Default":     defaultVideoTimeout,
+				"Description": "Timeout in seconds for long-running video generation calls via MCP muse_generate_video (clamped between 10 and 1800).",
 			},
 			{
 				"Name":        "tool_protocol",

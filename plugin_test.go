@@ -85,14 +85,17 @@ func TestPluginRegisterAndModelPrefix(t *testing.T) {
 		t.Fatalf("expected 3 models from model.for_auth")
 	}
 
-	// Default ToolProtocol is true
+	// Default ToolProtocol is true, VideoTimeoutSeconds is 1200
 	if !rt.getConfig().ToolProtocol {
 		t.Fatalf("expected default ToolProtocol=true")
+	}
+	if rt.getConfig().VideoTimeoutSeconds != defaultVideoTimeout {
+		t.Fatalf("expected default VideoTimeoutSeconds=%d, got %d", defaultVideoTimeout, rt.getConfig().VideoTimeoutSeconds)
 	}
 
 	// Reconfigure with explicit empty model_prefix -> unprefixed IDs, and disable tool_protocol.
 	reconfReq, _ := json.Marshal(map[string]any{
-		"config_yaml": []byte("model_prefix: \"\"\ntimeout_seconds: 5\ntool_protocol: false\n"),
+		"config_yaml": []byte("model_prefix: \"\"\ntimeout_seconds: 5\nvideo_timeout_seconds: 9999\ntool_protocol: false\n"),
 	})
 	ok, _, errObj = decodeEnvelope(t, dispatch(rt, "plugin.reconfigure", reconfReq, nil))
 	if !ok || errObj != nil {
@@ -100,6 +103,9 @@ func TestPluginRegisterAndModelPrefix(t *testing.T) {
 	}
 	if rt.getConfig().TimeoutSeconds != minTimeoutSec {
 		t.Fatalf("expected timeout clamped to %d, got %d", minTimeoutSec, rt.getConfig().TimeoutSeconds)
+	}
+	if rt.getConfig().VideoTimeoutSeconds != maxTimeoutSec {
+		t.Fatalf("expected video_timeout clamped to %d, got %d", maxTimeoutSec, rt.getConfig().VideoTimeoutSeconds)
 	}
 	if rt.getConfig().ToolProtocol {
 		t.Fatalf("expected ToolProtocol=false after reconfigure")

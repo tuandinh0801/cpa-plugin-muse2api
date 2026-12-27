@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestManagementRoutesAndAdminHTML(t *testing.T) {
@@ -283,5 +284,127 @@ func TestManagementRoutesAndAdminHTML(t *testing.T) {
 	ok, badSettingsRes, _ := decodeEnvelope(t, dispatch(rt, "management.handle", badSettingsReq, nil))
 	if !ok || int(badSettingsRes["StatusCode"].(float64)) != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid PUT runtime-settings, got %+v", badSettingsRes)
+	}
+}
+
+func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
+	const sidecarKey = "mcp-secret"
+	// Minimal valid 1x1 PNG header bytes
+	fakePNG := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "muse_generate_image") {
+				inner := `{"created":1700000000,"data":[{"url":"http://muse2api:18610/v1/media/gen1.png","kind":"image","bytes":12}]}`
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      10,
+					"result": map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": inner}},
+						"isError": false,
+					},
+				})
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(resp)
+				return
+			}
+			if strings.Contains(string(b), "muse_generate_video") {
+				inner := `{"url":"http://muse2api:18610/v1/media/clip1.mp4","filename":"clip1.mp4","kind":"video","duration":10,"bytes":5000000}`
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      11,
+					"result": map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": inner}},
+						"isError": false,
+					},
+				})
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(resp)
+				return
+			}
+			http.NotFound(w, r)
+		case "/v1/media/gen1.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(fakePNG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rt := newRuntime()
+	defer rt.stop()
+
+	regReq, _ := json.Marshal(map[string]any{
+		"config_yaml": []byte("base_url: " + srv.URL + "\napi_key: " + sidecarKey + "\npublic_media_url: https://omniroute.monitoring-dog.me\n"),
+	})
+	dispatch(rt, "plugin.register", regReq, nil)
+	dispatch(rt, "management.register", []byte(`{}`), nil)
+
+	// Verify mcpCallTimeout uses VideoTimeoutSeconds for muse_generate_video
+	cfg := rt.getConfig()
+	if got := mcpCallTimeout(cfg, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"muse_generate_video","arguments":{"prompt":"cat"}}}`)); got != 1200*time.Second {
+		t.Fatalf("expected 1200s timeout for muse_generate_video, got %v", got)
+	}
+	if got := mcpCallTimeout(cfg, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_muse","arguments":{"prompt":"hi"}}}`)); got != 300*time.Second {
+		t.Fatalf("expected 300s timeout for ask_muse, got %v", got)
+	}
+
+	// 1. Image tool call -> rewrites URL + appends inline MCP image block
+	imgReq, _ := json.Marshal(map[string]any{
+		"Method": "POST",
+		"Path":   "/v0/management/plugins/muse2api/mcp",
+		"Body":   []byte(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"muse_generate_image","arguments":{"prompt":"a cat"}}}`),
+	})
+	ok, imgRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", imgReq, nil))
+	if !ok || errObj != nil || int(imgRes["StatusCode"].(float64)) != http.StatusOK {
+		t.Fatalf("MCP image call failed: ok=%v err=%+v res=%+v", ok, errObj, imgRes)
+	}
+	imgBody, _ := base64.StdEncoding.DecodeString(imgRes["Body"].(string))
+	var rpcImg struct {
+		Result struct {
+			Content []map[string]any `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(imgBody, &rpcImg); err != nil {
+		t.Fatalf("failed to decode MCP image JSON: %v", err)
+	}
+	if len(rpcImg.Result.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (text + inline image), got %d: %s", len(rpcImg.Result.Content), string(imgBody))
+	}
+	if !strings.Contains(rpcImg.Result.Content[0]["text"].(string), "https://omniroute.monitoring-dog.me/v1/media/gen1.png") {
+		t.Fatalf("expected rewritten public media URL in text block, got: %v", rpcImg.Result.Content[0]["text"])
+	}
+	imgBlock := rpcImg.Result.Content[1]
+	if imgBlock["type"] != "image" || imgBlock["mimeType"] != "image/png" || imgBlock["data"] != base64.StdEncoding.EncodeToString(fakePNG) {
+		t.Fatalf("unexpected inline image block: %+v", imgBlock)
+	}
+
+	// 2. Video tool call -> rewrites URL to public_media_url without inlining MP4 bytes
+	vidReq, _ := json.Marshal(map[string]any{
+		"Method": "POST",
+		"Path":   "/v0/management/plugins/muse2api/mcp",
+		"Body":   []byte(`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"muse_generate_video","arguments":{"prompt":"ocean waves"}}}`),
+	})
+	ok, vidRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", vidReq, nil))
+	if !ok || errObj != nil || int(vidRes["StatusCode"].(float64)) != http.StatusOK {
+		t.Fatalf("MCP video call failed: ok=%v err=%+v res=%+v", ok, errObj, vidRes)
+	}
+	vidBody, _ := base64.StdEncoding.DecodeString(vidRes["Body"].(string))
+	var rpcVid struct {
+		Result struct {
+			Content []map[string]any `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(vidBody, &rpcVid); err != nil {
+		t.Fatalf("failed to decode MCP video JSON: %v", err)
+	}
+	if len(rpcVid.Result.Content) != 1 {
+		t.Fatalf("expected 1 text block for video (no base64 MP4 inline), got %d", len(rpcVid.Result.Content))
+	}
+	if !strings.Contains(rpcVid.Result.Content[0]["text"].(string), "https://omniroute.monitoring-dog.me/v1/media/clip1.mp4") {
+		t.Fatalf("expected rewritten public video URL, got: %v", rpcVid.Result.Content[0]["text"])
 	}
 }
