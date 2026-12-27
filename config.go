@@ -160,7 +160,7 @@ func pluginMetadata() map[string]any {
 				"Name":        "public_media_url",
 				"Type":        "string",
 				"Default":     "",
-				"Description": "Optional public base URL for /v1/media/*; when empty, image requests force b64_json responses.",
+				"Description": "Optional public base URL for /v1/media/*; leave empty (stateless default) to force b64_json images, inline all MCP image/video artifacts directly to the calling agent, and immediately delete temporary sidecar media.",
 			},
 			{
 				"Name":        "timeout_seconds",

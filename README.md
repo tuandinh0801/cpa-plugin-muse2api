@@ -13,7 +13,7 @@ A native CLIProxyAPI plugin (`c-shared` ABI v1) that bridges a [`muse2api`](http
 - **Muse Image (`muse/muse-image`, `muse/muse-image-2.0`)** across `/v1/images/generations` and `/v1/images/edits` (multi-reference editing, optional `public_media_url` or automatic `b64_json` output).
 - **Management & MCP Proxy**:
   - Account pool inspection (including v2.1+ weekly/24h video quota seconds & cooldowns), Cookie-Editor / cookie header import, quota refresh, keepalive, and live runtime settings (`GET`/`PUT /runtime-settings`)
-  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`, including `ask_muse`, `muse_generate_image`, `muse_edit_image`, `muse_generate_video`, `muse_quota`) with automatic inline MCP `image` artifact delivery for generated/edited images, `public_media_url` rewriting for images & videos, and extended video generation timeouts (`video_timeout_seconds: 1200`)
+  - Authenticated MCP Streamable HTTP JSON-RPC 2.0 proxy (`/v0/management/plugins/muse2api/mcp`, including `ask_muse`, `muse_generate_image`, `muse_edit_image`, `muse_generate_video`, `muse_quota`) with stateless inline artifact delivery (returns images as MCP `image` blocks and videos as MCP `resource` blobs directly to the main agent, strips internal URLs, and immediately deletes temporary sidecar media when `public_media_url` is empty) and extended video timeouts (`video_timeout_seconds: 1200`)
   - Built-in static management UI at `/v0/resource/plugins/muse2api/open`
 
 ## Prerequisites
@@ -64,7 +64,7 @@ plugins:
 | `api_key` | `string` | `""` | Bearer API key (`MUSE2API_KEY`) for authenticating requests to the `muse2api` sidecar. |
 | `admin_url` | `string` | `""` | Optional browser-reachable URL for the full Muse2API Admin UI (e.g. `https://muse-admin.example.com/admin`). |
 | `model_prefix` | `string` | `muse` | Model ID prefix registered in CLIProxyAPI (set `""` for unprefixed model IDs). |
-| `public_media_url` | `string` | `""` | Optional public base URL for `/v1/media/*` (rewrites image and MCP media URLs); when empty, `/v1/images/*` requests force `b64_json` responses. |
+| `public_media_url` | `string` | `""` | Optional public base URL for `/v1/media/*`. Leave empty (recommended, stateless) to force `b64_json` on `/v1/images/*`, inline all MCP image/video artifacts directly to the calling agent, strip internal URLs, and immediately delete temporary sidecar media. |
 | `timeout_seconds` | `integer` | `300` | Request timeout in seconds for chat/image calls (clamped between `10` and `1800`). |
 | `video_timeout_seconds` | `integer` | `1200` | Timeout in seconds for long-running video generation calls via MCP `muse_generate_video` (clamped between `10` and `1800`). |
 | `tool_protocol` | `boolean` | `true` | Enable prompt-injected function calling / `tool_calls` adaptation on `muse2api` (`X-Muse2api-Tool-Protocol`). |

@@ -25,10 +25,12 @@ var adminTemplate = template.Must(template.New("admin").Parse(adminHTML))
 
 const (
 	mgmtTimeout            = 10 * time.Second
-	mediaFetchTimeout      = 30 * time.Second
+	mediaFetchTimeout      = 60 * time.Second
+	mediaDeleteTimeout     = 5 * time.Second
 	maxImportBodyBytes     = 2 << 20
 	maxMgmtResponseBytes   = 8 << 20
 	maxMCPInlineImageBytes = 12 << 20
+	maxMCPInlineTotalBytes = 36 << 20
 	maxMCPInlineImages     = 4
 )
 
@@ -369,7 +371,10 @@ func isImageMediaFilename(name string) bool {
 	}
 }
 
-func (p *pluginRuntime) fetchSidecarImageInline(cfg pluginConfig, filename string) (string, string, bool) {
+func (p *pluginRuntime) fetchSidecarMediaInline(cfg pluginConfig, filename string, maxBytes int64, requireImage bool) (string, string, bool) {
+	if maxBytes <= 0 {
+		return "", "", false
+	}
 	ctx, cancel := context.WithTimeout(p.ctx, mediaFetchTimeout)
 	defer cancel()
 
@@ -390,8 +395,8 @@ func (p *pluginRuntime) fetchSidecarImageInline(cfg pluginConfig, filename strin
 		return "", "", false
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPInlineImageBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > maxMCPInlineImageBytes {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || len(raw) == 0 || int64(len(raw)) > maxBytes {
 		return "", "", false
 	}
 
@@ -401,22 +406,50 @@ func (p *pluginRuntime) fetchSidecarImageInline(cfg pluginConfig, filename strin
 			mimeType = strings.ToLower(strings.TrimSpace(mt))
 		}
 	}
-	if !strings.HasPrefix(mimeType, "image/") {
-		detected := strings.ToLower(http.DetectContentType(raw))
-		if strings.HasPrefix(detected, "image/") {
-			mimeType = detected
-		} else {
-			extMime := strings.ToLower(mime.TypeByExtension(path.Ext(filename)))
-			if strings.HasPrefix(extMime, "image/") {
-				mimeType = extMime
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		if extMime := strings.ToLower(mime.TypeByExtension(path.Ext(filename))); extMime != "" {
+			if mt, _, err := mime.ParseMediaType(extMime); err == nil {
+				mimeType = mt
 			}
 		}
 	}
-	if !strings.HasPrefix(mimeType, "image/") {
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		detected := strings.ToLower(http.DetectContentType(raw))
+		if mt, _, err := mime.ParseMediaType(detected); err == nil && mt != "" {
+			mimeType = mt
+		}
+	}
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	if requireImage && !strings.HasPrefix(mimeType, "image/") {
 		return "", "", false
 	}
 
 	return base64.StdEncoding.EncodeToString(raw), mimeType, true
+}
+
+func (p *pluginRuntime) deleteSidecarMedia(cfg pluginConfig, filename string) {
+	if filename == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, mediaDeleteTimeout)
+	defer cancel()
+
+	target := cfg.BaseURL + "/admin/media/" + url.PathEscape(filename)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+	if err != nil {
+		return
+	}
+	if cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
 }
 
 func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte) []byte {
@@ -436,9 +469,12 @@ func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte
 		return respBody
 	}
 
+	stateless := cfg.PublicMediaURL == ""
 	modified := false
 	var extraBlocks []any
-	inlinedCount := 0
+	var cleanupFiles []string
+	inlinedImages := 0
+	var remainingBytes int64 = maxMCPInlineTotalBytes
 
 	for _, rawBlock := range content {
 		block, ok := rawBlock.(map[string]any)
@@ -468,7 +504,11 @@ func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte
 				if fname == "" {
 					continue
 				}
-				if cfg.PublicMediaURL != "" {
+				if stateless {
+					delete(item, "url")
+					docChanged = true
+					cleanupFiles = append(cleanupFiles, fname)
+				} else {
 					rewritten := cfg.PublicMediaURL + "/v1/media/" + fname
 					if rewritten != u {
 						item["url"] = rewritten
@@ -476,14 +516,22 @@ func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte
 					}
 				}
 				kind, _ := item["kind"].(string)
-				if inlinedCount < maxMCPInlineImages && (strings.EqualFold(kind, "image") || (kind == "" && isImageMediaFilename(fname))) {
-					if b64, mimeType, ok := p.fetchSidecarImageInline(cfg, fname); ok {
+				if inlinedImages < maxMCPInlineImages && remainingBytes > 0 && (strings.EqualFold(kind, "image") || (kind == "" && isImageMediaFilename(fname))) {
+					capBytes := int64(maxMCPInlineImageBytes)
+					if remainingBytes < capBytes {
+						capBytes = remainingBytes
+					}
+					if b64, mimeType, ok := p.fetchSidecarMediaInline(cfg, fname, capBytes, true); ok {
 						extraBlocks = append(extraBlocks, map[string]any{
 							"type":     "image",
 							"data":     b64,
 							"mimeType": mimeType,
 						})
-						inlinedCount++
+						inlinedImages++
+						remainingBytes -= int64(len(b64) * 3 / 4)
+					} else if stateless {
+						item["inline_error"] = "failed to inline image artifact within size limit"
+						docChanged = true
 					}
 				}
 			}
@@ -497,11 +545,41 @@ func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte
 					fname = extractMediaFilename("/v1/media/" + strings.TrimSpace(fn))
 				}
 			}
-			if fname != "" && cfg.PublicMediaURL != "" {
-				rewritten := cfg.PublicMediaURL + "/v1/media/" + fname
-				if rewritten != u {
-					doc["url"] = rewritten
+			if fname != "" {
+				if stateless {
+					delete(doc, "url")
 					docChanged = true
+					cleanupFiles = append(cleanupFiles, fname)
+					if remainingBytes > 0 {
+						if b64, mimeType, ok := p.fetchSidecarMediaInline(cfg, fname, remainingBytes, false); ok {
+							if strings.HasPrefix(mimeType, "image/") {
+								extraBlocks = append(extraBlocks, map[string]any{
+									"type":     "image",
+									"data":     b64,
+									"mimeType": mimeType,
+								})
+							} else {
+								extraBlocks = append(extraBlocks, map[string]any{
+									"type": "resource",
+									"resource": map[string]any{
+										"uri":      "muse2api://media/" + fname,
+										"mimeType": mimeType,
+										"blob":     b64,
+									},
+								})
+							}
+							remainingBytes -= int64(len(b64) * 3 / 4)
+						} else {
+							doc["inline_error"] = "artifact exceeded inline size limit or could not be read"
+							docChanged = true
+						}
+					}
+				} else {
+					rewritten := cfg.PublicMediaURL + "/v1/media/" + fname
+					if rewritten != u {
+						doc["url"] = rewritten
+						docChanged = true
+					}
 				}
 			}
 		}
@@ -511,6 +589,17 @@ func (p *pluginRuntime) enrichMCPMediaResponse(cfg pluginConfig, respBody []byte
 				block["text"] = string(updatedText)
 				modified = true
 			}
+		}
+	}
+
+	if stateless {
+		seen := make(map[string]struct{}, len(cleanupFiles))
+		for _, fname := range cleanupFiles {
+			if _, dup := seen[fname]; dup {
+				continue
+			}
+			seen[fname] = struct{}{}
+			p.deleteSidecarMedia(cfg, fname)
 		}
 	}
 

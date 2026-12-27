@@ -289,9 +289,11 @@ func TestManagementRoutesAndAdminHTML(t *testing.T) {
 
 func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 	const sidecarKey = "mcp-secret"
-	// Minimal valid 1x1 PNG header bytes
+	// Minimal valid 1x1 PNG header bytes and MP4 ftyp header bytes
 	fakePNG := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	fakeMP4 := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}
 
+	var deleted []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
@@ -311,7 +313,7 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 				return
 			}
 			if strings.Contains(string(b), "muse_generate_video") {
-				inner := `{"url":"http://muse2api:18610/v1/media/clip1.mp4","filename":"clip1.mp4","kind":"video","duration":10,"bytes":5000000}`
+				inner := `{"url":"http://muse2api:18610/v1/media/clip1.mp4","filename":"clip1.mp4","kind":"video","duration":10,"bytes":12}`
 				resp, _ := json.Marshal(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      11,
@@ -328,6 +330,16 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 		case "/v1/media/gen1.png":
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write(fakePNG)
+		case "/v1/media/clip1.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = w.Write(fakeMP4)
+		case "/admin/media/gen1.png", "/admin/media/clip1.mp4":
+			if r.Method != http.MethodDelete || r.Header.Get("Authorization") != "Bearer "+sidecarKey {
+				http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/admin/media/"))
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -337,8 +349,9 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 	rt := newRuntime()
 	defer rt.stop()
 
+	// Stateless mode (default: public_media_url is empty)
 	regReq, _ := json.Marshal(map[string]any{
-		"config_yaml": []byte("base_url: " + srv.URL + "\napi_key: " + sidecarKey + "\npublic_media_url: https://omniroute.monitoring-dog.me\n"),
+		"config_yaml": []byte("base_url: " + srv.URL + "\napi_key: " + sidecarKey + "\n"),
 	})
 	dispatch(rt, "plugin.register", regReq, nil)
 	dispatch(rt, "management.register", []byte(`{}`), nil)
@@ -352,7 +365,7 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 		t.Fatalf("expected 300s timeout for ask_muse, got %v", got)
 	}
 
-	// 1. Image tool call -> rewrites URL + appends inline MCP image block
+	// 1. Stateless image tool call -> strips internal URL, appends inline MCP image block, deletes sidecar media
 	imgReq, _ := json.Marshal(map[string]any{
 		"Method": "POST",
 		"Path":   "/v0/management/plugins/muse2api/mcp",
@@ -374,15 +387,15 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 	if len(rpcImg.Result.Content) != 2 {
 		t.Fatalf("expected 2 content blocks (text + inline image), got %d: %s", len(rpcImg.Result.Content), string(imgBody))
 	}
-	if !strings.Contains(rpcImg.Result.Content[0]["text"].(string), "https://omniroute.monitoring-dog.me/v1/media/gen1.png") {
-		t.Fatalf("expected rewritten public media URL in text block, got: %v", rpcImg.Result.Content[0]["text"])
+	if strings.Contains(rpcImg.Result.Content[0]["text"].(string), "/v1/media/") {
+		t.Fatalf("expected internal media URL stripped in stateless mode, got: %v", rpcImg.Result.Content[0]["text"])
 	}
 	imgBlock := rpcImg.Result.Content[1]
 	if imgBlock["type"] != "image" || imgBlock["mimeType"] != "image/png" || imgBlock["data"] != base64.StdEncoding.EncodeToString(fakePNG) {
 		t.Fatalf("unexpected inline image block: %+v", imgBlock)
 	}
 
-	// 2. Video tool call -> rewrites URL to public_media_url without inlining MP4 bytes
+	// 2. Stateless video tool call -> strips internal URL, appends inline MCP resource blob, deletes sidecar media
 	vidReq, _ := json.Marshal(map[string]any{
 		"Method": "POST",
 		"Path":   "/v0/management/plugins/muse2api/mcp",
@@ -401,10 +414,36 @@ func TestManagementMCPInlineImageArtifactAndPublicURLRewrite(t *testing.T) {
 	if err := json.Unmarshal(vidBody, &rpcVid); err != nil {
 		t.Fatalf("failed to decode MCP video JSON: %v", err)
 	}
-	if len(rpcVid.Result.Content) != 1 {
-		t.Fatalf("expected 1 text block for video (no base64 MP4 inline), got %d", len(rpcVid.Result.Content))
+	if len(rpcVid.Result.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (text + inline video resource) in stateless mode, got %d: %s", len(rpcVid.Result.Content), string(vidBody))
 	}
-	if !strings.Contains(rpcVid.Result.Content[0]["text"].(string), "https://omniroute.monitoring-dog.me/v1/media/clip1.mp4") {
-		t.Fatalf("expected rewritten public video URL, got: %v", rpcVid.Result.Content[0]["text"])
+	if strings.Contains(rpcVid.Result.Content[0]["text"].(string), "/v1/media/") {
+		t.Fatalf("expected internal video URL stripped in stateless mode, got: %v", rpcVid.Result.Content[0]["text"])
+	}
+	resBlock := rpcVid.Result.Content[1]
+	resObj, _ := resBlock["resource"].(map[string]any)
+	if resBlock["type"] != "resource" || resObj["mimeType"] != "video/mp4" || resObj["blob"] != base64.StdEncoding.EncodeToString(fakeMP4) {
+		t.Fatalf("unexpected inline video resource block: %+v", resBlock)
+	}
+	if len(deleted) != 2 || deleted[0] != "gen1.png" || deleted[1] != "clip1.mp4" {
+		t.Fatalf("expected sidecar media deleted immediately in stateless mode, got %v", deleted)
+	}
+
+	// 3. Opt-in public_media_url mode -> rewrites URL and preserves sidecar media (no DELETE)
+	deleted = nil
+	reconfReq, _ := json.Marshal(map[string]any{
+		"config_yaml": []byte("base_url: " + srv.URL + "\napi_key: " + sidecarKey + "\npublic_media_url: https://media.example.com\n"),
+	})
+	dispatch(rt, "plugin.reconfigure", reconfReq, nil)
+	ok, vidPubRes, errObj := decodeEnvelope(t, dispatch(rt, "management.handle", vidReq, nil))
+	if !ok || errObj != nil || int(vidPubRes["StatusCode"].(float64)) != http.StatusOK {
+		t.Fatalf("MCP public video call failed: ok=%v err=%+v res=%+v", ok, errObj, vidPubRes)
+	}
+	vidPubBody, _ := base64.StdEncoding.DecodeString(vidPubRes["Body"].(string))
+	if !strings.Contains(string(vidPubBody), "https://media.example.com/v1/media/clip1.mp4") {
+		t.Fatalf("expected rewritten public video URL, got: %s", string(vidPubBody))
+	}
+	if len(deleted) != 0 {
+		t.Fatalf("expected no DELETE when public_media_url is configured, got %v", deleted)
 	}
 }
